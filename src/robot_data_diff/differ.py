@@ -31,6 +31,9 @@ class EpisodeDelta:
     d_idle_ratio: float | None = None
     d_spike_count: int | None = None
     old_index: int | None = None  # episode index in A (differs only if moved)
+    # True when the ordered action/state frames differ (content hash),
+    # even if every per-episode stat is identical -- e.g. shuffled frames.
+    frames_changed: bool = False
 
 
 @dataclass
@@ -48,9 +51,9 @@ class DiffResult:
     changed: list[EpisodeDelta] = field(default_factory=list)
     unchanged: int = 0
     # (index in A, index in B) for identical content at a new index;
-    # only filled with match_by="content"
+    # filled with match_by="auto" (default) and "content", not "index"
     moved: list = field(default_factory=list)
-    match_by: str = "index"
+    match_by: str = "auto"
     task_counts: dict = field(default_factory=dict)  # task -> (count_a, count_b)
     # (field, value in A, value in B) for fps / robot_type / codebase_version
     dataset_changes: list = field(default_factory=list)
@@ -114,6 +117,7 @@ class DiffResult:
                     "tasks_changed": d.tasks_changed,
                     "old_tasks": d.old_tasks, "new_tasks": d.new_tasks,
                     "feature_deltas": d.feature_deltas,
+                    "frames_changed": d.frames_changed,
                     "d_idle_ratio": d.d_idle_ratio,
                     "d_spike_count": d.d_spike_count,
                 } for d in self.changed],
@@ -166,18 +170,45 @@ def _feature_deltas(ea, eb, features) -> dict:
     return out
 
 
-def _pair_by_content(a: DatasetView, b: DatasetView) -> list[tuple[int, int]]:
-    """Pair A and B episodes: same index + same content first, then same
-    content at a different index (moved), then leftovers sharing an index
-    (edited in place). Unpaired episodes are added / removed."""
+def _hash_compatible(ea, eb) -> bool:
+    """Hashes don't contradict each other (equal, or missing on one side)."""
+    return (ea.content_hash is None or eb.content_hash is None
+            or ea.content_hash == eb.content_hash)
+
+
+def _pair_episodes(a: DatasetView, b: DatasetView,
+                   common: list) -> list[tuple[int, int]]:
+    """Pair A and B episodes for match_by="auto" / "content".
+
+    Order matters:
+    1. same index + identical stats fingerprint + compatible frame hash
+       (unchanged in place);
+    2. identical frame hash at any index (moved; also catches a moved
+       episode whose task/stats metadata changed);
+    3. identical fingerprint at a different index with a compatible hash
+       (moved, metadata-only loads with no frame hash -- this is what
+       makes deleting a middle episode report that episode as removed
+       instead of the last one plus a run of "changed" episodes);
+    4. leftovers sharing an index (edited in place, incl. shuffled
+       frames: fingerprint equal but hash differs, so steps 1-3 skip it).
+    Unpaired episodes are added / removed. Duplicate identical episodes
+    pair greedily in index order, so counts stay exact even if which
+    copy is called "moved" is arbitrary.
+    """
+    fa = {i: fingerprint(e, common) for i, e in a.episodes.items()}
+    fb = {i: fingerprint(e, common) for i, e in b.episodes.items()}
     a_left, b_left = set(a.episodes), set(b.episodes)
-    pairs = []
+    pairs: list[tuple[int, int]] = []
+
+    def take(ia: int, ib: int) -> None:
+        pairs.append((ia, ib))
+        a_left.discard(ia)
+        b_left.discard(ib)
+
     for idx in sorted(a_left & b_left):
-        h = a.episodes[idx].content_hash
-        if h is not None and h == b.episodes[idx].content_hash:
-            pairs.append((idx, idx))
-    a_left -= {p[0] for p in pairs}
-    b_left -= {p[1] for p in pairs}
+        if fa[idx] == fb[idx] and _hash_compatible(a.episodes[idx],
+                                                   b.episodes[idx]):
+            take(idx, idx)
 
     by_hash: dict[str, list[int]] = {}
     for ia in sorted(a_left):
@@ -187,27 +218,48 @@ def _pair_by_content(a: DatasetView, b: DatasetView) -> list[tuple[int, int]]:
     for ib in sorted(b_left):
         candidates = by_hash.get(b.episodes[ib].content_hash)
         if candidates:
-            ia = candidates.pop(0)
-            pairs.append((ia, ib))
-            a_left.discard(ia)
-            b_left.discard(ib)
+            take(candidates.pop(0), ib)
+
+    by_fingerprint: dict[tuple, list[int]] = {}
+    for ia in sorted(a_left):
+        by_fingerprint.setdefault(fa[ia], []).append(ia)
+    for ib in sorted(b_left):
+        for ia in list(by_fingerprint.get(fb[ib], [])):
+            if ia in a_left and _hash_compatible(a.episodes[ia], b.episodes[ib]):
+                by_fingerprint[fb[ib]].remove(ia)
+                take(ia, ib)
+                break
 
     pairs.extend((idx, idx) for idx in sorted(a_left & b_left))
     return sorted(pairs, key=lambda p: p[1])
 
 
+# Backwards-compatible internal name (content mode uses the same pairing;
+# it differs only in requiring frame hashes up front).
+_pair_by_content = _pair_episodes
+
+
 def diff_datasets(a: DatasetView, b: DatasetView,
                   checkpoint: str | None = None,
-                  match_by: str = "index") -> DiffResult:
+                  match_by: str = "auto") -> DiffResult:
     """Diff two dataset views.
 
-    match_by="index" (default) pairs episodes by episode_index.
-    match_by="content" pairs them by a hash of their action/state frames, so
-    reordered episodes are reported as moved instead of added + removed;
-    both views must be loaded with load_dataset(..., content_hash=True).
+    match_by="auto" (default) pairs identical episodes first (frame hash
+    when available, else the stats fingerprint), so deleting or
+    reordering episodes reports the episodes that actually moved/went
+    away -- deleting episode 2 of 6 reports removed=[2], not removed=[5]
+    plus three changed. Leftovers sharing an index pair as edited.
+    match_by="content" is the same pairing but requires frame hashes on
+    both sides (load_dataset(..., content_hash=True), or the default
+    with_quality=True load, which also hashes).
+    match_by="index" is the legacy strict pairing by episode_index only;
+    a reindexed dataset then shows as changed/removed at the tail.
+    In every mode, an episode whose ordered frames differ (hash differs)
+    counts as changed even when all its stats are identical.
     """
-    if match_by not in ("index", "content"):
-        raise ValueError(f"match_by must be 'index' or 'content', not {match_by!r}")
+    if match_by not in ("auto", "index", "content"):
+        raise ValueError(
+            f"match_by must be 'auto', 'index' or 'content', not {match_by!r}")
     if match_by == "content":
         for ds in (a, b):
             if any(e.content_hash is None for e in ds.episodes.values()):
@@ -227,22 +279,30 @@ def diff_datasets(a: DatasetView, b: DatasetView,
     for name, va, vb in (("fps", a.fps, b.fps),
                          ("robot_type", a.robot_type, b.robot_type),
                          ("codebase_version", a.version, b.version)):
-        if va != vb:
+        # NaN != NaN: identical NaN values are not a change
+        both_nan = (isinstance(va, float) and isinstance(vb, float)
+                    and math.isnan(va) and math.isnan(vb))
+        if va != vb and not both_nan:
             res.dataset_changes.append((name, va, vb))
-    if match_by == "content":
-        pairs = _pair_by_content(a, b)
+
+    # only compare per-feature stats that both revisions have
+    common = sorted(_stats_features(a) & _stats_features(b))
+
+    if match_by in ("auto", "content"):
+        pairs = _pair_episodes(a, b, common)
     else:
         pairs = [(i, i) for i in sorted(set(a.episodes) & set(b.episodes))]
     res.added = sorted(set(b.episodes) - {p[1] for p in pairs})
     res.removed = sorted(set(a.episodes) - {p[0] for p in pairs})
     res.moved = [(ia, ib) for ia, ib in pairs if ia != ib]
 
-    # only compare per-feature stats that both revisions have
-    common = sorted(_stats_features(a) & _stats_features(b))
-
     for ia, ib in pairs:
         ea, eb = a.episodes[ia], b.episodes[ib]
-        if fingerprint(ea, common) == fingerprint(eb, common):
+        frames_changed = (ea.content_hash is not None
+                          and eb.content_hash is not None
+                          and ea.content_hash != eb.content_hash)
+        if fingerprint(ea, common) == fingerprint(eb, common) \
+                and not frames_changed:
             if ia == ib:
                 res.unchanged += 1
             continue
@@ -258,10 +318,13 @@ def diff_datasets(a: DatasetView, b: DatasetView,
             d_action_mean=_sub(ea.action_mean, eb.action_mean),
             d_idle_ratio=(round(eb.idle_ratio - ea.idle_ratio, 4)
                           if ea.idle_ratio is not None and eb.idle_ratio is not None
+                          and math.isfinite(ea.idle_ratio)
+                          and math.isfinite(eb.idle_ratio)
                           else None),
             d_spike_count=(eb.spike_count - ea.spike_count
                            if ea.spike_count is not None and eb.spike_count is not None
                            else None),
+            frames_changed=frames_changed,
         ))
 
     # task inventory: task string -> (count in A, count in B)

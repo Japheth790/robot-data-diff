@@ -194,7 +194,7 @@ def render(r: DiffResult, max_show: int | None = None) -> str:
         _card(f"&minus;{len(r.removed)}", "removed"),
         _card(f"~{len(r.changed)}", "changed", warn=bool(r.changed)),
     ]
-    if r.match_by == "content":
+    if r.moved:
         cards.append(_card(f"&gt;{len(r.moved)}", "moved"))
     cards += [
         _card(f"={r.unchanged}", "unchanged"),

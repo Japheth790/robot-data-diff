@@ -36,14 +36,18 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--checkpoint", metavar="LABEL",
                    help="policy checkpoint name to link this diff to")
     d.add_argument("--no-quality", action="store_true",
-                   help="skip per-episode quality stats (metadata-only, faster)")
+                   help="skip per-episode quality stats (metadata-only, faster; "
+                        "frame reordering then cannot be detected)")
     d.add_argument("--verify-stats", action="store_true",
                    help="recompute per-episode min/max/mean/std from data/ and warn "
                         "where the metadata stats disagree (stale metadata)")
-    d.add_argument("--match-by", choices=["index", "content"], default="index",
-                   help="pair episodes by episode_index (default) or by a hash "
-                        "of their action/state frames, which reports reordered "
-                        "episodes as moved instead of added + removed")
+    d.add_argument("--match-by", choices=["auto", "index", "content"],
+                   default="auto",
+                   help="pair identical episodes first (default 'auto': frame "
+                        "hash, else stats fingerprint), so deleted/reordered "
+                        "episodes report as removed/moved; 'content' requires "
+                        "frame hashes; 'index' is the legacy strict "
+                        "episode_index pairing")
     d.add_argument("--episodes", metavar="SPEC",
                    help="only diff these episode indices, e.g. '0-50,99'")
     d.add_argument("--task", metavar="TEXT", action="append",

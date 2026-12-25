@@ -24,8 +24,15 @@ def test_reindexed_episodes_show_as_moved(write):
     b = _drop_and_reindex(a, drop=2)          # B[i] = A[i + 1] for i >= 2
     pa, pb = write("a", a), write("b", b)
 
-    by_index = diff_datasets(_load(pa), _load(pb))
+    # Legacy strict index pairing still shows the misleading tail result;
+    # it is now opt-in only.
+    by_index = diff_datasets(_load(pa), _load(pb), match_by="index")
     assert by_index.removed == [5] and len(by_index.changed) == 3
+
+    # The default (auto) pairing gets the deletion exactly right.
+    r_default = diff_datasets(_load(pa), _load(pb))
+    assert r_default.removed == [2] and r_default.changed == []
+    assert r_default.moved == [(3, 2), (4, 3), (5, 4)]
 
     r = diff_datasets(_load(pa), _load(pb), match_by="content")
     assert r.removed == [2] and r.added == []
@@ -55,7 +62,8 @@ def test_moved_episode_with_new_task_is_changed(write):
 
 
 def test_content_mode_requires_hashes(write, episodes):
-    a = load_dataset(str(write("a", episodes)))
+    # A default load hashes frames now; metadata-only load has no hashes.
+    a = load_dataset(str(write("a", episodes)), with_quality=False)
     with pytest.raises(ValueError, match="content_hash"):
         diff_datasets(a, a, match_by="content")
 

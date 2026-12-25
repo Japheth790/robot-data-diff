@@ -32,8 +32,26 @@ def action_quality(action: np.ndarray) -> tuple[float, int]:
     return idle_ratio, spike_count
 
 
-def _r6(x) -> float:
-    return round(float(x), 6)
+def _canon(x, ndigits: int = 6):
+    """Round a float for comparison, canonicalising non-finite values.
+
+    NaN != NaN, so leaving NaN as a float makes two identical datasets
+    (both containing NaN stats) compare as changed. Map NaN/+inf/-inf to
+    stable sentinels instead: identical non-finite stats are then equal,
+    while NaN appearing/disappearing is still a change.
+    """
+    v = float(x)
+    if v != v:  # NaN
+        return "NaN"
+    if v == float("inf"):
+        return "Inf"
+    if v == float("-inf"):
+        return "-Inf"
+    return round(v, ndigits) + 0.0  # also normalises -0.0
+
+
+def _r6(x):
+    return _canon(x, 6)
 
 
 def rounded(vals) -> tuple | None:
@@ -54,6 +72,6 @@ def fingerprint(ep, features=None) -> tuple:
         ep.length,
         tuple(sorted(ep.tasks)),
         tuple((f, k, rounded(ep.stat(f, k))) for f in feats for k in STAT_KEYS),
-        round(ep.idle_ratio, 4) if ep.idle_ratio is not None else None,
+        _canon(ep.idle_ratio, 4) if ep.idle_ratio is not None else None,
         ep.spike_count,
     )
