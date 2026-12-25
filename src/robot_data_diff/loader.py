@@ -186,16 +186,41 @@ def _put_stat(stats: dict, feature: str, stat: str, value) -> None:
         pass  # non-numeric stat; ignore
 
 
+def _json_like(v):
+    """Normalise a JSON value from info.json for stable comparison."""
+    if isinstance(v, dict):
+        return {str(k): _json_like(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_json_like(x) for x in v]
+    return v
+
+
+def _feature_specs(info: dict) -> dict:
+    """Feature name -> spec kept for schema-drift comparison.
+
+    Keeps `names` (the per-dimension joint/feature names) when present:
+    swapping two joint names relabels every frame without changing dtype,
+    shape or any stat, so dropping `names` made that swap invisible.
+    `names: null` is omitted so datasets that spell it out compare equal
+    to datasets that leave it out.
+    """
+    features = {}
+    for k, v in (info.get("features") or {}).items():
+        v = v or {}
+        spec = {"dtype": str(v.get("dtype")), "shape": list(v.get("shape") or [])}
+        if v.get("names") is not None:
+            spec["names"] = _json_like(v["names"])
+        features[k] = spec
+    return features
+
+
 # ---------------------------------------------------------------------------
 # v3 loader
 # ---------------------------------------------------------------------------
 
 def _load_v3(root: Path, name: str) -> DatasetView:
     info = json.loads((root / "meta" / "info.json").read_text())
-    features = {
-        k: {"dtype": str(v.get("dtype")), "shape": list(v.get("shape") or [])}
-        for k, v in (info.get("features") or {}).items()
-    }
+    features = _feature_specs(info)
     fps = info.get("fps")
 
     ep_files = sorted((root / "meta" / "episodes").rglob("*.parquet"))
@@ -232,10 +257,7 @@ def _load_v3(root: Path, name: str) -> DatasetView:
 
 def _load_v2(root: Path, name: str) -> DatasetView:
     info = json.loads((root / "meta" / "info.json").read_text())
-    features = {
-        k: {"dtype": str(v.get("dtype")), "shape": list(v.get("shape") or [])}
-        for k, v in (info.get("features") or {}).items()
-    }
+    features = _feature_specs(info)
     fps = info.get("fps")
 
     episodes: dict[int, EpisodeInfo] = {}
@@ -393,16 +415,27 @@ HASHED_FEATURES = ("action", "observation.state")
 
 
 def _add_content_hashes(ds: DatasetView, frames: dict) -> None:
-    """Hash each episode's raw frames so it can be matched across revisions."""
+    """Hash each episode's frames, in frame order, for matching across revisions.
+
+    Order-sensitive on purpose: shuffling frames inside an episode leaves
+    min/max/mean/std unchanged, so only an ordered hash can see it.
+    Values are canonicalised to float64 (and NaN/-0.0 normalised) so a
+    pure dtype conversion (float32 -> float64) is not a change.
+    Tradeoff: hashing reads and copies every action/state frame once;
+    that is the price of seeing reordering at all.
+    """
     for idx, cols in frames.items():
         ep = ds.episodes.get(idx)
-        if ep is None:
+        if ep is None or not any(f in cols for f in HASHED_FEATURES):
             continue
         h = hashlib.sha1()
         for feat in HASHED_FEATURES:
             if feat in cols:
-                x = np.ascontiguousarray(cols[feat])
-                h.update(f"{feat}|{x.dtype.str}|{x.shape}|".encode())
+                x = np.asarray(cols[feat], dtype=np.float64) + 0.0
+                if np.isnan(x).any():
+                    x[np.isnan(x)] = np.nan
+                x = np.ascontiguousarray(x)
+                h.update(f"{feat}|{x.shape}|".encode())
                 h.update(x.tobytes())
         ep.content_hash = h.hexdigest()
 
@@ -428,6 +461,14 @@ def load_dataset(ref: str, cache_dir: str | Path | None = None,
     with_quality (idle/spike heuristics), verify_stats (check the
     per-episode metadata stats against the frames) or content_hash (hash
     each episode's frames for diff_datasets(match_by="content")).
+
+    with_quality also computes the order-sensitive content hash (it reads
+    observation.state as well as action to do so): the default
+    diff_datasets(match_by="auto") needs it to pair reindexed episodes
+    correctly and to see frame reordering, which per-episode stats
+    cannot. with_quality=False + content_hash=False stays metadata-only
+    (no data/ read or download); auto matching then falls back to the
+    stats fingerprint and cannot see frame reordering.
     """
     read_data = with_quality or verify_stats or content_hash
     root = resolve_ref(ref, cache_dir, with_data=read_data)
@@ -447,9 +488,7 @@ def load_dataset(ref: str, cache_dir: str | Path | None = None,
     if read_data:
         verify = _verifiable_features(ds) if verify_stats else []
         columns = set(verify)
-        if with_quality:
-            columns.add("action")
-        if content_hash:
+        if with_quality or content_hash:
             columns.update(HASHED_FEATURES)
         columns = sorted(columns)
         frames = _scan_frames(_data_files(ds), columns)
@@ -457,6 +496,6 @@ def load_dataset(ref: str, cache_dir: str | Path | None = None,
             _add_quality(ds, frames)
         if verify_stats:
             _verify_stats(ds, frames, verify)
-        if content_hash:
+        if with_quality or content_hash:
             _add_content_hashes(ds, frames)
     return ds

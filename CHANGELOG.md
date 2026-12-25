@@ -6,6 +6,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
+Correctness release: four wrong-answer bugs found in review of 0.2.0, fixed
+and covered by `tests/test_correctness_0_3.py`.
+
+### Fixed
+
+- Deleting a middle episode no longer reports the last episode as removed
+  and every renumbered episode as changed. The new default
+  `--match-by auto` pairs identical episodes first (frame hash, else stats
+  fingerprint), then pairs leftovers by index, and reports renumbered
+  episodes as *moved*. Legacy strict pairing is `--match-by index`;
+  `--match-by content` is unchanged in meaning.
+- Swapped joint names are now caught: feature `names` from `info.json`
+  (v2 and v3) are part of the schema spec, so a swap shows as schema drift
+  and trips `--fail-on schema`.
+- Shuffled frames are now caught: the default load computes an ordered
+  `action` + `observation.state` frame hash, and an episode whose hash
+  differs counts as changed (`frames_changed` in JSON) even when all stats
+  are identical. `--no-quality` stays metadata-only and cannot see
+  reordering.
+- Identical datasets containing NaN no longer report a change: NaN and
+  infinities are canonicalised in stat comparison. NaN appearing where
+  there was none still reports changed.
+
 ### Changed
 
 - CI and release workflows use GitHub Actions versions that run on Node 24

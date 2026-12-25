@@ -23,7 +23,7 @@ B: lerobot/pusht@v3.0   (v3.0, 206 episodes, 10 fps)
 
 Episodes: 206 -> 206 (+0 added, -0 removed, ~0 changed, =206 unchanged)
 
-No changed episodes (same index + identical stats).
+No changed episodes (identical stats and frames).
 
 TASK INVENTORY (episodes per task: A -> B):
     Push the T-shaped block onto the T-shaped target.                206 ->   206
@@ -91,9 +91,9 @@ Each side is a local path or a Hugging Face dataset id (`org/repo`,
 | `--format text\|json\|markdown` | what to print on stdout (default `text`) |
 | `--html OUT` / `--json OUT` | also write an HTML report / the JSON result to a file |
 | `--checkpoint LABEL` | record which policy checkpoint this diff belongs to |
-| `--no-quality` | skip the idle/spike heuristics and never read `data/` |
+| `--no-quality` | skip the idle/spike heuristics and never read `data/` (frame reordering then cannot be detected) |
 | `--verify-stats` | recompute per-episode length and min/max/mean/std from `data/` and flag stale metadata |
-| `--match-by index\|content` | pair episodes by index (default) or by a hash of their frames, which reports reordered episodes as *moved* |
+| `--match-by auto\|index\|content` | pair identical episodes first (default `auto`: frame hash, else stats fingerprint), so deleted/reordered episodes report as removed/*moved*; `content` requires frame hashes; `index` is the legacy strict `episode_index` pairing |
 | `--episodes 0-50,99` | only diff these episode indices |
 | `--task "pick cube"` | only diff episodes whose task (in A or B) contains the text; repeatable |
 | `--max-show N` | truncate long episode lists with "... and K more" |
@@ -103,15 +103,16 @@ Each side is a local path or a Hugging Face dataset id (`org/repo`,
 
 ## What the report shows
 
-- **Episode inventory:** counts, plus episodes added / removed / changed (and
-  moved, with `--match-by content`)
+- **Episode inventory:** counts, plus episodes added / removed / changed /
+  moved
 - **Per-episode deltas** for changed episodes: frame count, task strings,
   and per-dimension min/max/mean/std deltas for *every* numeric feature
   that changed (`action`, `observation.state`, rewards, ...), plus
   idle-ratio and spike-count deltas
 - **Task inventory:** episodes per task, old → new
 - **Dataset-level changes:** `fps`, `robot_type`, `codebase_version`
-- **Schema drift:** features added / removed / changed dtype or shape
+- **Schema drift:** features added / removed / changed dtype, shape, or
+  per-dimension `names` (e.g. swapped joint names)
 - **Stale metadata** (with `--verify-stats`): metadata stats that disagree
   with the frames in `data/`
 - **Quality summary:** mean idle-frame ratio and total action spikes,
@@ -142,12 +143,17 @@ Some things are deliberately left out:
 - Features that exist on only one side. A feature added to the whole
   dataset is schema drift, not 2,000 changed episodes.
 
-By default "the same episode" means the same `episode_index`. With
-`--match-by content`, episodes are first paired by a SHA-1 of their raw
-`action` + `observation.state` frames, so data that was only reindexed is
-reported as `moved: 12 -> 40`. Episodes that weren't matched by content are
-then paired by index (edited in place → changed), and anything left over
-is added or removed.
+By default (`--match-by auto`) identical episodes are paired first — by a
+SHA-1 of their ordered `action` + `observation.state` frames when data was
+read, else by their stats fingerprint — so deleting a middle episode
+reports that episode as removed and the shifted ones as `moved: 12 -> 11`,
+not as a run of changed episodes. Episodes that weren't matched as
+identical are then paired by index (edited in place → changed), and
+anything left over is added or removed. `--match-by index` restores the
+legacy strict `episode_index` pairing; `--match-by content` requires frame
+hashes. An episode whose ordered frames differ counts as changed even when
+every stat is identical (e.g. shuffled frames), unless `--no-quality`
+skipped reading `data/`.
 
 Per-episode stats come from the dataset's metadata. If someone edited
 `data/` without regenerating the metadata, run with `--verify-stats` to
@@ -188,7 +194,7 @@ jobs:
   diff:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install robot-data-diff
@@ -199,7 +205,7 @@ jobs:
           robot-data-diff diff my-org/teleop-data@main my-org/teleop-data@candidate \
             --format markdown --max-show 50 --json diff.json \
             --fail-on "schema,fps,removed,changed>5%" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: dataset-diff
@@ -229,8 +235,9 @@ html = rdd.render_html(result)   # or rdd.render_markdown(result)
 
 `load_dataset(ref, cache_dir=None, with_quality=True, verify_stats=False,
 content_hash=False)` returns a `DatasetView`. `diff_datasets(a, b,
-checkpoint=None, match_by="index")` returns a `DiffResult`; pass
-`match_by="content"` with both views loaded using `content_hash=True`.
+checkpoint=None, match_by="auto")` returns a `DiffResult`; pass
+`match_by="content"` to require frame hashes, or `match_by="index"` for
+the legacy strict pairing.
 Loader errors raise `DatasetError` (a `ValueError`). The JSON layout is
 documented in [docs/json-schema.md](docs/json-schema.md).
 
@@ -279,11 +286,11 @@ process.
 
 - This is a **diff**, not a validator: it tells you *what changed* between
   revisions, not whether your data is good.
-- Change detection uses per-episode summary stats. Two episodes with the
-  same length, tasks, and min/max/mean/std for every feature are
-  "unchanged" even if individual frames differ. `--match-by content` hashes
-  the raw `action` and `observation.state` frames, but only uses the hash
-  for pairing.
+- Change detection uses per-episode summary stats plus, when `data/` was
+  read, a hash of the ordered `action` + `observation.state` frames — so
+  shuffled frames are flagged, but changes in other frame columns (rewards,
+  images) are only seen through their stats. With `--no-quality` (metadata
+  only) frame-level changes are invisible.
 - The idle/spike heuristics are deliberately simple; treat them as a
   prompt to look, not a verdict.
 

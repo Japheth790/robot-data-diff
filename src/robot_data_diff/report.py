@@ -67,7 +67,7 @@ def render_text(r: DiffResult, max_show: int | None = None) -> str:
         L.append(f"policy checkpoint: {r.checkpoint}")
     L.append("")
 
-    moved = f", >{len(r.moved)} moved" if r.match_by == "content" else ""
+    moved = f", >{len(r.moved)} moved" if r.moved else ""
     L.append(f"Episodes: {r.a_episodes} -> {r.b_episodes} "
              f"(+{len(r.added)} added, -{len(r.removed)} removed, "
              f"~{len(r.changed)} changed{moved}, ={r.unchanged} unchanged)")
@@ -91,6 +91,10 @@ def render_text(r: DiffResult, max_show: int | None = None) -> str:
                      f"({d.d_length:+d} frames)")
             if d.tasks_changed:
                 L.append(f"           tasks: {d.old_tasks} -> {d.new_tasks}")
+            if d.frames_changed:
+                L.append("           frames: ordered action/state frames differ"
+                         + (" (stats identical -- e.g. shuffled frames)"
+                            if not d.feature_deltas else ""))
             for label, val in _delta_lines(d):
                 L.append(f"           {label:<14} {val}")
             if d.d_idle_ratio is not None:
@@ -101,7 +105,7 @@ def render_text(r: DiffResult, max_show: int | None = None) -> str:
             L.append(f"  ... and {more} more changed episodes (raise --max-show to see them)")
         L.append("")
     else:
-        L.append("No changed episodes (same index + identical stats).")
+        L.append("No changed episodes (identical stats and frames).")
         L.append("")
 
     if r.task_counts:
@@ -182,7 +186,7 @@ def render_markdown(r: DiffResult, max_show: int | None = None) -> str:
         L.append(f"| {label} | {_md(va)} | {_md(vb)}{flag} |")
     L.append("")
 
-    moved = f" · >{len(r.moved)} moved" if r.match_by == "content" else ""
+    moved = f" · >{len(r.moved)} moved" if r.moved else ""
     L.append(f"**Episodes:** +{len(r.added)} added · −{len(r.removed)} removed · "
              f"~{len(r.changed)} changed{moved} · ={r.unchanged} unchanged")
     L.append("")
@@ -217,6 +221,8 @@ def render_markdown(r: DiffResult, max_show: int | None = None) -> str:
             was = f" (was {d.old_index})" if d.old_index not in (None, d.index) else ""
             parts = ([f"tasks: {_md(d.old_tasks)} → {_md(d.new_tasks)}"]
                      if d.tasks_changed else [])
+            if d.frames_changed:
+                parts.append("frames differ (ordered action/state)")
             parts += [f"`{_md(label[2:-1])}` {_md(val)}" for label, val in _delta_lines(d)]
             idle = "n/a" if d.d_idle_ratio is None else f"{d.d_idle_ratio:+.4f}"
             spikes = "n/a" if d.d_spike_count is None else f"{d.d_spike_count:+d}"
