@@ -6,59 +6,63 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Japheth790/robot-data-diff/blob/main/notebooks/try-robot-data-diff.ipynb)
 
-**You retrained the policy and it got worse. `robot-data-diff` tells you what
-changed in the LeRobot dataset since the last good run, episode by episode.**
+**1 in 16 public robot datasets changed their existing data between
+revisions. Would you have noticed?**
 
-CPU-only, pure Python, no GPU, no account, and it never downloads videos.
+We checked 114 public LeRobot datasets (random sample, earliest vs latest
+revision): 7 of them — 6.1% — had existing episode values changed, not just
+episodes added. Only 2 of the 7 were the pure silent case; the rest changed
+existing episodes alongside additions or removals. Either way, if you pinned
+nothing, you trained on different data than last time.
+
+`robot-data-diff` tells you exactly what changed between two versions of a
+LeRobot dataset, episode by episode. CPU-only, pure Python, no GPU, no
+account, and it never downloads videos.
 
 ```bash
 pip install robot-data-diff
-robot-data-diff diff lerobot/pusht@v2.1 lerobot/pusht@v3.0
+robot-data-diff diff lerobot/svla_so100_pickplace@a440cbb2 lerobot/svla_so100_pickplace@main --max-show 3
 ```
+
+Real output — a silent joint recalibration in the v2.1 → v3.0 migration.
+Same 50 episodes, same lengths, two joint dimensions remapped on every
+episode (dim 1 mirrored: `v3 = 90 − v2`; dim 2 shifted: `v3 = v2 − 90`):
 
 ```text
 ========================================================================
 robot-data-diff  —  episode-aware dataset diff
 ========================================================================
-A: lerobot/pusht@v2.1   (v2.1, 206 episodes, 10 fps)
-B: lerobot/pusht@v3.0   (v3.0, 206 episodes, 10 fps)
+A: lerobot/svla_so100_pickplace@a440cbb2   (v2.1, 50 episodes, 30 fps)
+B: lerobot/svla_so100_pickplace@main   (v3.0, 50 episodes, 30 fps)
 
-Episodes: 206 -> 206 (+0 added, -0 removed, ~0 changed, =206 unchanged)
+Episodes: 50 -> 50 (+0 added, -0 removed, ~50 changed, =0 unchanged)
 
-No changed episodes (identical stats and frames).
-
-TASK INVENTORY (episodes per task: A -> B):
-    Push the T-shaped block onto the T-shaped target.                206 ->   206
+CHANGED EPISODES (50):
+  [ep 0] length 454 -> 454 (+0 frames)
+           frames: ordered action/state frames differ
+           d(action_min)  [+0.0000, -184.5703, -90.0000, +0.0000, +0.0000, +0.0000]
+           d(action_max)  [+0.0000, -184.5703, -90.0000, +0.0000, +0.0000, +0.0000]
+           d(action_mean) [+0.0000, -213.7291, -89.9998, +0.0000, +0.0001, +0.0000]
+           ...
+  ... and 47 more changed episodes (raise --max-show to see them)
 
 DATASET-LEVEL CHANGES:
   ! codebase_version: v2.1 -> v3.0
 
 Schema: identical feature sets.
-
-QUALITY SUMMARY (heuristic, CPU-only):
-  mean idle-frame ratio: 0.0309 -> 0.0309 (+0.0000)
-  total action spikes:   25 -> 25 (+0)
-========================================================================
 ```
 
-That's the real output: converting pusht from v2.1 to v3.0 changed the
-format, not the data. When episodes *do* change, you get per-episode deltas
-like this (from [`demo/diff-demo-output.txt`](demo/diff-demo-output.txt)):
+Nothing in the dataset warns you about this. A policy trained on the old
+joint convention and evaluated on the new one silently misbehaves on two
+joints. That is the "was it the code or the data?" case this tool exists for.
 
-```text
-Episodes: 206 -> 201 (+1 added, -6 removed, ~5 changed, =195 unchanged)
-  added:   [206]
-  removed: [200, 201, 202, 203, 204, 205]
+**Try it with no install:** https://huggingface.co/spaces/Japheth24/robot-data-diff
 
-CHANGED EPISODES (5):
-  [ep 0] length 161 -> 161 (+0 frames)
-           d(action_min)  [+46.5000, +35.5000]
-           d(action_max)  [+187.5000, +224.5000]
-           d(action_mean) [+104.5031, +144.1553]
-           d(action_std)  [+44.1925, +48.3483]
-           d(idle_ratio)  +0.0000
-           d(spikes)      +0
-```
+Honest limits: this is a diff, not a validator — it tells you what changed,
+not whether your data is good. It never downloads video, so video-only
+changes are invisible. The 1-in-16 figure is earliest-vs-latest revision
+over each dataset's lifetime (7/114, 95% interval 3.0%–12.1%), metadata
+stats only, so it is a floor, not a ceiling.
 
 ## Install
 
