@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .differ import diff_datasets
-from .filters import parse_episodes, select_episodes
+from .filters import parse_episodes, selected_indices
 from .gate import evaluate, parse_fail_on
 from .loader import load_dataset
 from .report import render_html, render_markdown, render_text
@@ -86,17 +86,27 @@ def cmd_diff(args) -> int:
     print(f"  {b.version}, {len(b.episodes)} episodes", file=sys.stderr)
 
     for label, ds in (("A", a), ("B", b)):
+        for w in ds.metadata_warnings[:5]:
+            print(f"warning: {label}: episode {w['episode']}: {w['detail']}",
+                  file=sys.stderr)
+        if len(ds.metadata_warnings) > 5:
+            print(f"warning: {label}: ... and {len(ds.metadata_warnings) - 5} more "
+                  "metadata warnings (see the report)", file=sys.stderr)
         if ds.stats_mismatches:
             n = len({m["episode"] for m in ds.stats_mismatches})
             print(f"warning: {label}: metadata stats disagree with data/ for {n} "
                   "episode(s); metadata may be stale", file=sys.stderr)
 
+    keep = None
     if episodes is not None or args.task:
-        a, b = select_episodes(a, b, episodes=episodes, tasks=args.task)
-        print(f"filtered to {len(a.episodes)} (A) / {len(b.episodes)} (B) episodes",
-              file=sys.stderr)
+        # filter after pairing, so moves into/out of the selection survive
+        keep = selected_indices(a, b, episodes=episodes, tasks=args.task)
 
-    result = diff_datasets(a, b, checkpoint=args.checkpoint, match_by=args.match_by)
+    result = diff_datasets(a, b, checkpoint=args.checkpoint, match_by=args.match_by,
+                           keep=keep)
+    if keep is not None:
+        print(f"filtered to {result.a_episodes} (A) / {result.b_episodes} (B) "
+              "episodes (selection plus their matched partners)", file=sys.stderr)
     hits = evaluate(rules, result) if rules else []
     data = result.to_dict()
     if rules:

@@ -6,6 +6,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
+Fixes from the 0.3.0 review on the Hugging Face forum, covered by
+`tests/test_review_0_3_1.py`.
+
+### Fixed
+
+- `--episodes` and `--task` no longer hide moves. The selection used to be
+  applied before pairing, so `--episodes 9` on a dataset where episode 9
+  moved to 16 reported one in-place change at 9. Pairing now runs on the
+  full datasets and the report is restricted afterwards; an episode that
+  moved into or out of the selection is reported as moved, together with
+  its partner. The JSON `selection` key records the requested indices.
+- A v3 `episode_index` listed more than once in `meta/episodes/` with
+  different values is no longer resolved silently by "last file wins".
+  It is reported as a metadata warning (stderr, text, Markdown and JSON
+  `metadata_warnings`). When `data/` is read, the entry whose length
+  matches the actual rows is used. Exact repeats stay quiet.
+- When `data/` is read, episodes listed in metadata with no rows in
+  `data/` are reported as a metadata warning.
+- On metadata-only runs (`--no-quality`), the text report no longer says
+  "identical stats and frames"; it says frames were not compared. The new
+  JSON key `frames_compared` tells the two cases apart.
+
 ## [0.3.0] - 2026-12-25
 
 Correctness release: four wrong-answer bugs found in review of 0.2.0, fixed

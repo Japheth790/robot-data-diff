@@ -89,6 +89,12 @@ class DatasetView:
     # with a recomputation from data/ (stale meta after editing data)
     stats_verified: bool = False
     stats_mismatches: list = field(default_factory=list)
+    # problems in the episode metadata itself, e.g. one episode_index listed
+    # twice with different lengths: [{"episode", "issue", "detail"}]
+    metadata_warnings: list = field(default_factory=list)
+    # episode_index -> every conflicting EpisodeInfo, in file order; used to
+    # pick the entry that matches data/ when frames are read
+    duplicate_candidates: dict = field(default_factory=dict, repr=False)
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +233,7 @@ def _load_v3(root: Path, name: str) -> DatasetView:
     if not ep_files:
         raise DatasetError(f"no episode metadata found under {root}/meta/episodes")
     episodes: dict[int, EpisodeInfo] = {}
+    seen: dict[int, list[tuple[str, EpisodeInfo]]] = {}
     for f in ep_files:
         pf = pq.ParquetFile(f)
         names = pf.schema_arrow.names
@@ -244,11 +251,77 @@ def _load_v3(root: Path, name: str) -> DatasetView:
             )
             for col, feat, stat in parsed:
                 _put_stat(ep.stats, feat, stat, cols[col][i])
+            seen.setdefault(idx, []).append((str(f.relative_to(root)), ep))
             episodes[idx] = ep
     ds = DatasetView(name=name, version=str(info.get("codebase_version", "")),
                      fps=fps, features=features, episodes=episodes, root=root,
                      robot_type=info.get("robot_type"))
+    _note_duplicates(ds, seen)
     return ds
+
+
+def _note_duplicates(ds: DatasetView, seen: dict) -> None:
+    """Warn about an episode_index listed more than once with different data.
+
+    Exact repeats are harmless and ignored. Conflicting entries (e.g. a stale
+    35-frame row left in an old metadata file next to the real 469-frame
+    row) used to be resolved silently by "last file wins". The last entry
+    is still the default, but the conflict is now reported, and
+    _resolve_duplicates() replaces it with the entry that matches data/
+    when frames are read.
+    """
+    for idx, entries in sorted(seen.items()):
+        if len(entries) < 2:
+            continue
+        sigs = {(e.length, tuple(sorted(e.tasks)),
+                 json.dumps(e.stats, sort_keys=True, default=str))
+                for _, e in entries}
+        if len(sigs) < 2:
+            continue
+        ds.duplicate_candidates[idx] = [e for _, e in entries]
+        listed = ", ".join(f"{e.length} frames in {f}" for f, e in entries)
+        ds.metadata_warnings.append({
+            "episode": idx, "issue": "duplicate_episode_index",
+            "detail": f"listed {len(entries)} times with different values "
+                      f"({listed}); using the last entry",
+        })
+
+
+def _resolve_duplicates(ds: DatasetView, frames: dict) -> None:
+    """Pick, for each conflicting duplicate, the entry whose length matches
+    the rows actually present in data/ (only if exactly one does)."""
+    for w in ds.metadata_warnings:
+        idx = w["episode"]
+        if w["issue"] != "duplicate_episode_index":
+            continue
+        cols = frames.get(idx)
+        if not cols:
+            continue
+        rows = len(next(iter(cols.values())))
+        matching = [e for e in ds.duplicate_candidates.get(idx, [])
+                    if e.length == rows]
+        if len({id(e) for e in matching}) == 1:
+            ds.episodes[idx] = matching[0]
+            w["detail"] = w["detail"].replace(
+                "using the last entry",
+                f"using the {rows}-frame entry, which matches data/")
+        else:
+            w["detail"] = w["detail"].replace(
+                "using the last entry",
+                f"data/ has {rows} rows; using the last entry")
+
+
+def _note_missing_rows(ds: DatasetView, frames: dict) -> None:
+    """Warn about metadata episodes with no rows in data/ (only when some
+    data was read at all, so a metadata-only snapshot stays quiet)."""
+    if not frames:
+        return
+    for idx in sorted(ds.episodes):
+        if idx not in frames:
+            ds.metadata_warnings.append({
+                "episode": idx, "issue": "no_data_rows",
+                "detail": "listed in metadata but has no rows in data/",
+            })
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +565,8 @@ def load_dataset(ref: str, cache_dir: str | Path | None = None,
             columns.update(HASHED_FEATURES)
         columns = sorted(columns)
         frames = _scan_frames(_data_files(ds), columns)
+        _resolve_duplicates(ds, frames)
+        _note_missing_rows(ds, frames)
         if with_quality:
             _add_quality(ds, frames)
         if verify_stats:

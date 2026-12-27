@@ -53,6 +53,16 @@ def mismatch_lines(r: DiffResult, limit: int = 20) -> list[str]:
     return out
 
 
+def warning_lines(r: DiffResult, limit: int = 20) -> list[str]:
+    """One line per metadata warning, e.g. 'B: ep 148: listed 2 times ...'."""
+    out = []
+    for side, ws in (("A", r.a_metadata_warnings), ("B", r.b_metadata_warnings)):
+        out.extend(f"{side}: ep {w['episode']}: {w['detail']}" for w in ws[:limit])
+        if len(ws) > limit:
+            out.append(f"{side}: ... and {len(ws) - limit} more")
+    return out
+
+
 def render_text(r: DiffResult, max_show: int | None = None) -> str:
     """Plain-text report. max_show truncates long episode lists."""
     L: list[str] = []
@@ -105,7 +115,9 @@ def render_text(r: DiffResult, max_show: int | None = None) -> str:
             L.append(f"  ... and {more} more changed episodes (raise --max-show to see them)")
         L.append("")
     else:
-        L.append("No changed episodes (identical stats and frames).")
+        L.append("No changed episodes (identical stats and frames)."
+                 if r.frames_compared else
+                 "No changed episodes (identical stats; frames not compared).")
         L.append("")
 
     if r.task_counts:
@@ -135,6 +147,11 @@ def render_text(r: DiffResult, max_show: int | None = None) -> str:
         L.append("")
     else:
         L.append("Schema: identical feature sets.")
+        L.append("")
+
+    if r.a_metadata_warnings or r.b_metadata_warnings:
+        L.append("METADATA WARNINGS (episode metadata is inconsistent):")
+        L.extend(f"  ! {line}" for line in warning_lines(r))
         L.append("")
 
     if r.a_stats_mismatches or r.b_stats_mismatches:
@@ -241,6 +258,12 @@ def render_markdown(r: DiffResult, max_show: int | None = None) -> str:
         L.append("| task | A | B |")
         L.append("|---|---|---|")
         L.extend(f"| {_md(t)} | {ca} | {cb} |" for t, ca, cb in diff_tasks)
+        L.append("")
+
+    if r.a_metadata_warnings or r.b_metadata_warnings:
+        L.append("**Metadata warnings** (episode metadata is inconsistent)")
+        L.append("")
+        L.extend(f"- {_md(line)}" for line in warning_lines(r))
         L.append("")
 
     if r.a_stats_mismatches or r.b_stats_mismatches:

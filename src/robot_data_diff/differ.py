@@ -68,6 +68,14 @@ class DiffResult:
     b_stats_verified: bool = False
     a_stats_mismatches: list = field(default_factory=list)
     b_stats_mismatches: list = field(default_factory=list)
+    a_metadata_warnings: list = field(default_factory=list)
+    b_metadata_warnings: list = field(default_factory=list)
+    # True when every compared pair had an ordered frame hash on both sides,
+    # i.e. "unchanged" also means "same frames in the same order". False for
+    # metadata-only (--no-quality) runs, where frames were never read.
+    frames_compared: bool = False
+    # the --episodes / --task selection, if any (indices on either side)
+    selection: list | None = None
     mean_idle_a: float | None = None
     mean_idle_b: float | None = None
     spikes_a: int | None = None
@@ -93,6 +101,7 @@ class DiffResult:
                 "total_spikes": getattr(self, f"spikes_{x}"),
                 "stats_verified": getattr(self, f"{x}_stats_verified"),
                 "stats_mismatches": getattr(self, f"{x}_stats_mismatches"),
+                "metadata_warnings": getattr(self, f"{x}_metadata_warnings"),
             }
 
         out = {
@@ -100,6 +109,8 @@ class DiffResult:
             "tool": {"name": "robot-data-diff", "version": __version__},
             "checkpoint": self.checkpoint,
             "match_by": self.match_by,
+            "frames_compared": self.frames_compared,
+            "selection": self.selection,
             "a": side("a"),
             "b": side("b"),
             "summary": {"added": len(self.added), "removed": len(self.removed),
@@ -241,7 +252,8 @@ _pair_by_content = _pair_episodes
 
 def diff_datasets(a: DatasetView, b: DatasetView,
                   checkpoint: str | None = None,
-                  match_by: str = "auto") -> DiffResult:
+                  match_by: str = "auto",
+                  keep: set[int] | None = None) -> DiffResult:
     """Diff two dataset views.
 
     match_by="auto" (default) pairs identical episodes first (frame hash
@@ -256,6 +268,11 @@ def diff_datasets(a: DatasetView, b: DatasetView,
     a reindexed dataset then shows as changed/removed at the tail.
     In every mode, an episode whose ordered frames differ (hash differs)
     counts as changed even when all its stats are identical.
+
+    keep restricts the *report* to episode indices in keep (on either
+    side, e.g. from --episodes / --task). Pairing still runs on the full
+    datasets first, so an episode that moved into or out of the selection
+    is reported as moved, not as an in-place change.
     """
     if match_by not in ("auto", "index", "content"):
         raise ValueError(
@@ -265,6 +282,20 @@ def diff_datasets(a: DatasetView, b: DatasetView,
             if any(e.content_hash is None for e in ds.episodes.values()):
                 raise ValueError(f"match_by='content' needs {ds.name} loaded with "
                                  "content_hash=True (and its data/ files present)")
+    # only compare per-feature stats that both revisions have
+    common = sorted(_stats_features(a) & _stats_features(b))
+
+    if match_by in ("auto", "content"):
+        pairs = _pair_episodes(a, b, common)
+    else:
+        pairs = [(i, i) for i in sorted(set(a.episodes) & set(b.episodes))]
+
+    if keep is not None:
+        from .filters import restrict
+        pairs = [(ia, ib) for ia, ib in pairs if ia in keep or ib in keep]
+        a = restrict(a, (set(a.episodes) & keep) | {ia for ia, _ in pairs})
+        b = restrict(b, (set(b.episodes) & keep) | {ib for _, ib in pairs})
+
     res = DiffResult(
         a_name=a.name, b_name=b.name,
         a_version=a.version, b_version=b.version,
@@ -274,7 +305,10 @@ def diff_datasets(a: DatasetView, b: DatasetView,
         a_stats_verified=a.stats_verified, b_stats_verified=b.stats_verified,
         a_stats_mismatches=list(a.stats_mismatches),
         b_stats_mismatches=list(b.stats_mismatches),
+        a_metadata_warnings=list(a.metadata_warnings),
+        b_metadata_warnings=list(b.metadata_warnings),
         checkpoint=checkpoint, match_by=match_by,
+        selection=sorted(keep) if keep is not None else None,
     )
     for name, va, vb in (("fps", a.fps, b.fps),
                          ("robot_type", a.robot_type, b.robot_type),
@@ -285,13 +319,9 @@ def diff_datasets(a: DatasetView, b: DatasetView,
         if va != vb and not both_nan:
             res.dataset_changes.append((name, va, vb))
 
-    # only compare per-feature stats that both revisions have
-    common = sorted(_stats_features(a) & _stats_features(b))
-
-    if match_by in ("auto", "content"):
-        pairs = _pair_episodes(a, b, common)
-    else:
-        pairs = [(i, i) for i in sorted(set(a.episodes) & set(b.episodes))]
+    res.frames_compared = bool(pairs) and all(
+        a.episodes[ia].content_hash is not None
+        and b.episodes[ib].content_hash is not None for ia, ib in pairs)
     res.added = sorted(set(b.episodes) - {p[1] for p in pairs})
     res.removed = sorted(set(a.episodes) - {p[0] for p in pairs})
     res.moved = [(ia, ib) for ia, ib in pairs if ia != ib]
