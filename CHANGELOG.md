@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
 Fixes from the 0.3.0 review on the Hugging Face forum, covered by
 `tests/test_review_0_3_1.py`.
 
@@ -135,6 +137,8 @@ and covered by `tests/test_correctness_0_3.py`.
   per-episode action stat deltas, task inventory, schema drift, idle/spike
   quality heuristics and an HTML report.
 
-[Unreleased]: https://github.com/Japheth790/robot-data-diff/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Japheth790/robot-data-diff/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Japheth790/robot-data-diff/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/Japheth790/robot-data-diff/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Japheth790/robot-data-diff/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Japheth790/robot-data-diff/releases/tag/v0.1.0
