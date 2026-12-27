@@ -13,7 +13,12 @@ numbers (NaN, inf) are written as `null`.
   "schema_version": 1,
   "tool": {"name": "robot-data-diff", "version": "0.2.0"},
   "checkpoint": "ckpt-42",          // --checkpoint, or null
-  "match_by": "index",              // "index" | "content"
+  "match_by": "auto",               // "auto" | "index" | "content"
+  "frames_compared": true,          // every compared pair had an ordered
+                                    // frame hash; false for --no-quality,
+                                    // where "unchanged" means stats only
+  "selection": null,                // --episodes / --task indices, or null;
+                                    // pairing runs on the full datasets first
 
   "a": {                             // same shape for "b"
     "name": "lerobot/pusht",         // the ref as given on the command line
@@ -21,6 +26,7 @@ numbers (NaN, inf) are written as `null`.
     "fps": 10,
     "robot_type": "unknown",
     "episodes": 206,                 // after --episodes / --task filters
+                                     // (selection plus matched partners)
     "frames": 25650,                 // sum of episode lengths
     "mean_idle_ratio": 0.0309,       // null with --no-quality
     "total_spikes": 25,              // null with --no-quality
@@ -30,6 +36,12 @@ numbers (NaN, inf) are written as `null`.
        "metadata": [1.0, 2.0], "data": [1.5, 2.0]},
       {"episode": 7, "feature": null, "stat": "length",
        "metadata": 120, "data": 118}
+    ],
+    "metadata_warnings": [           // inconsistent episode metadata
+      {"episode": 148, "issue": "duplicate_episode_index",
+       "detail": "listed 2 times with different values (...); using the 469-frame entry, which matches data/"},
+      {"episode": 141, "issue": "no_data_rows",   // only when data/ was read
+       "detail": "listed in metadata but has no rows in data/"}
     ]
   },
   "b": { ... },
@@ -39,7 +51,7 @@ numbers (NaN, inf) are written as `null`.
   "episodes": {
     "added":   [206],                // episode indices in B
     "removed": [200, 201],           // episode indices in A
-    "moved":   [{"from": 12, "to": 40}],   // only with match_by "content"
+    "moved":   [{"from": 12, "to": 40}],   // not with match_by "index"
     "changed": [
       {
         "index": 0,                  // index in B

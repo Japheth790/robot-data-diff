@@ -23,7 +23,8 @@ def test_to_dict_is_json_with_stable_keys(write, episodes):
                           rdd.load_dataset(str(write("b", b))), checkpoint="c1")
     d = json.loads(json.dumps(r.to_dict(), allow_nan=False))
     assert d["schema_version"] == rdd.SCHEMA_VERSION == 1
-    assert set(d) == {"schema_version", "tool", "checkpoint", "match_by", "a", "b",
+    assert set(d) == {"schema_version", "tool", "checkpoint", "match_by",
+                      "frames_compared", "selection", "a", "b",
                       "summary", "episodes", "tasks", "dataset_changes", "schema"}
     assert d["summary"] == {"added": 0, "removed": 1, "changed": 1, "moved": 0,
                             "unchanged": 2}
