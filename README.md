@@ -97,7 +97,8 @@ Each side is a local path or a Hugging Face dataset id (`org/repo`,
 | `--format text\|json\|markdown` | what to print on stdout (default `text`) |
 | `--html OUT` / `--json OUT` | also write an HTML report / the JSON result to a file |
 | `--checkpoint LABEL` | record which policy checkpoint this diff belongs to |
-| `--no-quality` | skip the idle/spike heuristics and never read `data/` (frame reordering then cannot be detected) |
+| `--no-quality` | skip idle/spike heuristics and read only metadata unless `--verify-stats` or `--match-by content` needs frames |
+| `--verify-tasks` | check v3 frame task labels against episode tasks when reading frames |
 | `--verify-stats` | recompute per-episode length and min/max/mean/std from `data/` and flag stale metadata |
 | `--match-by auto\|index\|content` | pair identical episodes first (default `auto`: frame hash, else stats fingerprint), so deleted/reordered episodes report as removed/*moved*; `content` requires frame hashes; `index` is the legacy strict `episode_index` pairing |
 | `--episodes 0-50,99` | only diff these episode indices |
@@ -164,6 +165,21 @@ skipped reading `data/`.
 Per-episode stats come from the dataset's metadata. If someone edited
 `data/` without regenerating the metadata, run with `--verify-stats` to
 catch it.
+
+### Check v3 task labels
+
+Run `robot-data-diff diff A B --verify-tasks` to check each side separately.
+[LeRobot's positional lookup](https://github.com/huggingface/lerobot/blob/059f344f98de95cbe221819b7d62683f9a4a43c6/src/lerobot/datasets/utils.py#L174-L176)
+uses the frame's `task_index` as a row number in `meta/tasks.parquet`.
+Reordering those rows can change the instruction while episode tasks and
+action/state frames stay identical.
+
+For episodes with declared tasks, a label outside that list or an unavailable
+lookup produces one `task_lookup` entry in that side's `metadata_warnings`.
+This checks membership only. It cannot see a swap between two declared
+tasks. It leaves matching, counts and CI rules alone. It skips v2.
+For v3, omit `--no-quality` unless `--verify-stats` or `--match-by content`
+already reads the frames.
 
 ## Use in CI
 
@@ -240,7 +256,7 @@ html = rdd.render_html(result)   # or rdd.render_markdown(result)
 ```
 
 `load_dataset(ref, cache_dir=None, with_quality=True, verify_stats=False,
-content_hash=False)` returns a `DatasetView`. `diff_datasets(a, b,
+content_hash=False, verify_tasks=False)` returns a `DatasetView`. `diff_datasets(a, b,
 checkpoint=None, match_by="auto")` returns a `DiffResult`; pass
 `match_by="content"` to require frame hashes, or `match_by="index"` for
 the legacy strict pairing.

@@ -413,10 +413,24 @@ def _vector_column(col: pa.ChunkedArray) -> np.ndarray:
     return np.stack([np.asarray(v, dtype=np.float64).ravel() for v in arr.to_pylist()])
 
 
+def _task_column(col: pa.ChunkedArray) -> np.ndarray:
+    """One position per frame. Preserve missing IDs without promoting a shard to float."""
+    if pa.types.is_signed_integer(col.type) and not col.null_count:
+        return col.to_numpy()
+
+    def position(value):
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
+        return value if type(value) is int else None
+
+    return np.fromiter(map(position, col.to_pylist()), dtype=object, count=len(col))
+
+
 def _scan_frames(files: list[Path], columns: list[str]) -> dict[int, dict[str, np.ndarray]]:
     """Read `columns` from data files, grouped as {episode: {column: (T, D) array}}.
 
-    Only the requested columns (plus episode_index when needed) are read.
+    Task positions are one-dimensional. Only the requested columns are read
+    (plus episode_index when needed).
     Frames keep their on-disk order; an episode split across files is joined
     in file order.
     """
@@ -432,7 +446,8 @@ def _scan_frames(files: list[Path], columns: list[str]) -> dict[int, dict[str, n
             if not cols or (file_ep is None and "episode_index" not in names):
                 continue
             table = pf.read(columns=cols + (["episode_index"] if file_ep is None else []))
-        arrays = {c: _vector_column(table.column(c)) for c in cols}
+        arrays = {c: _task_column(table[c]) if c == "task_index" else _vector_column(table[c])
+                  for c in cols}
         if file_ep is not None:
             groups = [(file_ep, slice(None))]
         else:
@@ -450,6 +465,35 @@ def _scan_frames(files: list[Path], columns: list[str]) -> dict[int, dict[str, n
                 d.setdefault(c, []).append(a[sl])
     return {idx: {c: v[0] if len(v) == 1 else np.concatenate(v) for c, v in d.items()}
             for idx, d in parts.items()}
+
+
+def _verify_tasks(ds: DatasetView, task_ids: dict) -> None:
+    """Check positional v3 lookup without changing the episode fingerprint."""
+    import pandas as pd
+
+    path = ds.root / "meta" / "tasks.parquet"
+    labels = pd.read_parquet(path).index if path.is_file() else None
+
+    def conflict(ep, ids):
+        positions = dict.fromkeys(ids) if ids is not None else {}
+        if ids is None or len(ids) != ep.length or None in positions:
+            return "cannot check tasks without one integer task_index per frame"
+        if labels is None:
+            return "cannot check tasks without meta/tasks.parquet"
+        for pos in positions:
+            # LeRobot reads the row at this position, even if its stored ID differs.
+            if not 0 <= pos < len(labels):
+                return f"task_index {pos} is outside the zero-based task range"
+            if not isinstance(labels[pos], str):
+                return f"cannot check task_index {pos} without a string label in meta/tasks.parquet"
+            if labels[pos] not in ep.tasks:
+                return f"task_index {pos} selects a label absent from the episode tasks"
+        return None
+
+    for idx, ep in sorted(ds.episodes.items()):
+        if ep.tasks and (detail := conflict(ep, task_ids.get(idx))):
+            ds.metadata_warnings.append({"episode": idx, "issue": "task_lookup",
+                                         "detail": detail})
 
 
 def _verifiable_features(ds: DatasetView) -> list[str]:
@@ -526,7 +570,8 @@ def _add_quality(ds: DatasetView, frames: dict) -> None:
 def load_dataset(ref: str, cache_dir: str | Path | None = None,
                  with_quality: bool = True,
                  verify_stats: bool = False,
-                 content_hash: bool = False) -> DatasetView:
+                 content_hash: bool = False,
+                 verify_tasks: bool = False) -> DatasetView:
     """Load a dataset reference into a DatasetView (v2.1 or v3.0).
 
     Metadata is always read. Frame data under data/ is read (and, for
@@ -542,6 +587,9 @@ def load_dataset(ref: str, cache_dir: str | Path | None = None,
     cannot. with_quality=False + content_hash=False stays metadata-only
     (no data/ read or download); auto matching then falls back to the
     stats fingerprint and cannot see frame reordering.
+
+    verify_tasks checks v3 frame task indices against the episode's task
+    list by row position. Requires a frame-reading mode and ignores v2.
     """
     read_data = with_quality or verify_stats or content_hash
     root = resolve_ref(ref, cache_dir, with_data=read_data)
@@ -552,6 +600,8 @@ def load_dataset(ref: str, cache_dir: str | Path | None = None,
     version = str(json.loads(info_path.read_text()).get("codebase_version", ""))
     name = ref if isinstance(ref, str) else str(ref)
     if version.startswith("v3"):
+        if verify_tasks and not read_data:
+            raise DatasetError("verify_tasks needs frame data (omit --no-quality)")
         ds = _load_v3(root, name)
     elif version.startswith("v2"):
         ds = _load_v2(root, name)
@@ -563,10 +613,19 @@ def load_dataset(ref: str, cache_dir: str | Path | None = None,
         columns = set(verify)
         if with_quality or content_hash:
             columns.update(HASHED_FEATURES)
-        columns = sorted(columns)
-        frames = _scan_frames(_data_files(ds), columns)
+        check_tasks = verify_tasks and version.startswith("v3")
+        if check_tasks:
+            columns.add("task_index")
+        frames = _scan_frames(_data_files(ds), sorted(columns))
+        if check_tasks:
+            # Keep task-only rows out of length checks and duplicate resolution.
+            task_ids = {i: cols.pop("task_index") for i, cols in frames.items()
+                        if "task_index" in cols}
+            frames = {i: cols for i, cols in frames.items() if cols}
         _resolve_duplicates(ds, frames)
         _note_missing_rows(ds, frames)
+        if check_tasks:
+            _verify_tasks(ds, task_ids)
         if with_quality:
             _add_quality(ds, frames)
         if verify_stats:
