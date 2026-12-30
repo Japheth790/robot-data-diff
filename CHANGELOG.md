@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Optional `--verify-tasks` reports v3 frame task labels that disagree
+  with episode metadata through the existing metadata warnings.
+
 ## [0.3.1] - 2026-12-27
 
 Fixes from the 0.3.0 review on the Hugging Face forum, covered by

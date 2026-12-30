@@ -38,6 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--no-quality", action="store_true",
                    help="skip per-episode quality stats (metadata-only, faster; "
                         "frame reordering then cannot be detected)")
+    d.add_argument("--verify-tasks", action="store_true",
+                   help="warn when v3 frame task labels disagree with episode tasks "
+                        "(requires frame data)")
     d.add_argument("--verify-stats", action="store_true",
                    help="recompute per-episode min/max/mean/std from data/ and warn "
                         "where the metadata stats disagree (stale metadata)")
@@ -75,13 +78,13 @@ def cmd_diff(args) -> int:
     print("loading A ...", file=sys.stderr)
     a = load_dataset(args.dataset_a, cache_dir=args.cache_dir,
                      with_quality=not args.no_quality,
-                     verify_stats=args.verify_stats,
+                     verify_stats=args.verify_stats, verify_tasks=args.verify_tasks,
                      content_hash=args.match_by == "content")
     print(f"  {a.version}, {len(a.episodes)} episodes", file=sys.stderr)
     print("loading B ...", file=sys.stderr)
     b = load_dataset(args.dataset_b, cache_dir=args.cache_dir,
                      with_quality=not args.no_quality,
-                     verify_stats=args.verify_stats,
+                     verify_stats=args.verify_stats, verify_tasks=args.verify_tasks,
                      content_hash=args.match_by == "content")
     print(f"  {b.version}, {len(b.episodes)} episodes", file=sys.stderr)
 
