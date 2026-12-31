@@ -24,9 +24,11 @@ pip install robot-data-diff
 robot-data-diff diff lerobot/svla_so100_pickplace@a440cbb2 lerobot/svla_so100_pickplace@main --max-show 3
 ```
 
-Real output — a silent joint recalibration in the v2.1 → v3.0 migration.
-Same 50 episodes, same lengths, two joint dimensions remapped on every
-episode (dim 1 mirrored: `v3 = 90 − v2`; dim 2 shifted: `v3 = v2 − 90`):
+Real output: same 50 episodes, same lengths, but two joint dimensions changed
+on every episode (dim 1 mirrored: `new = 90 − old`; dim 2 shifted:
+`new = old − 90`). This did **not** come from the v2.1 → v3.0 format
+conversion. LeRobot changed these joints on Jul 16, 2026, in a documented
+commit titled "Fix SO-arm joint frame", well after the conversion:
 
 ```text
 ========================================================================
@@ -52,9 +54,10 @@ DATASET-LEVEL CHANGES:
 Schema: identical feature sets.
 ```
 
-Nothing in the dataset warns you about this. A policy trained on the old
-joint convention and evaluated on the new one silently misbehaves on two
-joints. That is the "was it the code or the data?" case this tool exists for.
+The fix is in the dataset's commit history, but a training script that loads
+the dataset without a pinned commit gets no warning. A policy trained on the
+old joint convention and evaluated on the new one can misbehave on two joints.
+That is the "was it the code or the data?" case this tool exists for.
 
 **Try it with no install:** https://huggingface.co/spaces/Japheth24/robot-data-diff
 
@@ -63,6 +66,28 @@ not whether your data is good. It never downloads video, so video-only
 changes are invisible. The 1-in-16 figure is earliest-vs-latest revision
 over each dataset's lifetime (7/114, 95% interval 3.0%–12.1%), metadata
 stats only, so it is a floor, not a ceiling.
+
+## Does the LeRobot v2.1 → v3.0 conversion change your data?
+
+**Not in what we checked.**
+
+- **Action and state:** identical in the 15 most-downloaded `lerobot` datasets
+  that have both a `v2.1` and a `v3.0` tag (Dec 29, 2026): 4,313 episodes, with
+  no changes in length, tasks, schema or fps. `svla_so100_pickplace` and
+  `svla_so100_stacking` differ at today's `v3.0` tag only because of the later
+  joint fix above.
+- **Camera video:** 84,912 of 84,912 decoded frames identical in 3 of the 15:
+  `pusht`, `aloha_sim_transfer_cube_human` and `svla_so100_pickplace` at its
+  first v3.0 commit (Dec 31, 2026). This used a separate script, because
+  `robot-data-diff` does not compare video.
+
+Not checked: video in the other 12 datasets, and `metaworld_mt50`, skipped
+because its data is over 3 GB. This is 15 official datasets chosen by a fixed
+rule, not a rate for the whole Hub.
+
+Methods, commits and limits:
+[action and state](https://discuss.huggingface.co/t/194890),
+[video](https://discuss.huggingface.co/t/195220).
 
 ## Install
 
